@@ -65,8 +65,7 @@ Added 2026-09-01, after a real question about what happens if the same PDF (or a
 corrected reprint of it) gets run through twice. `parse_invoice_number()` reads
 Bradford's own "Invoice # NNNNNN" off page 1 (not the filename — a saved-as name
 could drift without the invoice number itself changing) and `run_pipeline()`
-**hard-fails if it can't find one**, since both dedupe and the note-tagging below
-depend on it.
+**hard-fails if it can't find one**, since dedupe depends on it.
 
 Every line that's actually posted to Clio is logged to `bradford_posted_entries`
 (`data/clio_dashboard.db`, own schema fragment — see `web/db.py`'s `_FRAGMENTS`),
@@ -84,19 +83,19 @@ invoice as "already imported" means:
   no such update mechanism exists here or anywhere else in this project; a
   correction still needs a human to fix the old entry directly in Clio)
 
-Every posted note also gets `" [Inv NNNNNN]"` appended (e.g. `"Telephone call with
-client [Inv 400288]"`) — a separate, simpler feature from the dedupe log itself:
-lets staff trace any Clio time entry back to its source invoice by eye, without
-needing to check the database. The dedupe hash is computed on the *raw* (untagged)
-description so it stays stable regardless of this suffix.
+Posted notes are the description alone. Until 2026-11-02 each note also got
+`" [Inv NNNNNN]"` appended; the office asked for it to be removed. The invoice
+number is still used for the dedupe key, and `bradford_posted_entries` records
+which invoice each posted line came from. Entries posted before that date still
+carry the suffix in Clio.
 
 **Dashboard-only, by design — matches `collections_monitor.py`'s action-log
 pattern:** `run_pipeline()` takes an optional `conn: sqlite3.Connection | None`;
 `routes_bradford.py` supplies one (opened on the same worker thread `run_pipeline`
 executes on — see `web/CLAUDE.md`'s Concurrency section on why the connection
 can't be created on the event-loop thread and handed in), the plain CLI does not.
-Without `conn`, the pipeline still runs and still tags the invoice number into
-every note — it just can't check or record what's already been posted, logged as
+Without `conn`, the pipeline still runs — it just can't check or record what's
+already been posted, logged as
 a one-line warning so this isn't a silent gap.
 
 ## Reconciling against Clio

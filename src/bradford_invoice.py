@@ -595,10 +595,9 @@ def build_payloads(
         if hours_billed != e.hours:
             logging.info("Rounded %s %s: %.4fh -> %.1fh", e.client_name, e.date, e.hours, hours_billed)
 
-        # Dedupe check — keyed on the raw (untagged) description, so a byte-
-        # identical line from a re-uploaded or resent invoice is recognized
-        # as already-posted regardless of what tag gets appended to the note
-        # below. See "Dedupe — posted-entry log" above.
+        # Dedupe check — keyed on the description, so a byte-identical line
+        # from a re-uploaded or resent invoice is recognized as already-posted.
+        # See "Dedupe — posted-entry log" above.
         if invoice_number:
             key = _entry_key(invoice_number, matter_id, e.date, hours_billed, e.source, e.description)
             if key in posted_keys:
@@ -608,14 +607,15 @@ def build_payloads(
                              e.source, name, e.date, hours_billed, invoice_number)
                 continue
 
-        note = f"{e.description} [Inv {invoice_number}]" if invoice_number else e.description
+        # Note is the description alone — no "[Inv NNNNNN]" suffix (removed
+        # 2026-11-02 at the office's request; the invoice number still keys dedupe).
         data: dict = {
             "type":     "TimeEntry",
             "date":     e.date,
             "matter":   {"id": matter_id},
             "user":     {"id": pam_user_id},
             "quantity": round(hours_billed * 3600),  # Clio API v4: seconds
-            "note":     note,
+            "note":     e.description,
         }
         # Attorney entries: omit price — Clio applies PAM's matter rate
         # Paralegal entries: explicit $150/hr
@@ -639,9 +639,7 @@ def build_payloads(
 
         # _dedupe is dashboard-only bookkeeping, like display_rate/posted_by —
         # never sent to Clio. Carries what record_posted_entry() needs to log
-        # this line once post_entry() confirms it actually succeeded; the raw
-        # (untagged) note is kept here so its hash matches what was checked
-        # against posted_keys above, not the "[Inv ...]"-tagged note in `data`.
+        # this line once post_entry() confirms it actually succeeded.
         payloads.append({
             "data": data, "display_rate": display_rate, "posted_by": PAM_INITIALS,
             "_dedupe": {
@@ -744,7 +742,7 @@ def run_pipeline(
         raise FileNotFoundError(f"PDF not found: {input_path}")
     if conn is None:
         logging.warning("No database connection — duplicate-entry protection is unavailable "
-                         "outside the dashboard (invoice number is still tagged into each note).")
+                         "outside the dashboard.")
 
     logging.info("Reading %s", input_path)
     with pdfplumber.open(input_path) as pdf:
@@ -752,7 +750,7 @@ def run_pipeline(
         if not invoice_number:
             raise RuntimeError(
                 f"Could not find 'Invoice #' on page 1 of {input_path.name} — refusing to "
-                "run, since duplicate-entry protection and note-tagging both depend on it."
+                "run, since duplicate-entry protection depends on it."
             )
         logging.info("Invoice number: %s", invoice_number)
         attorney_entries = parse_main_invoice(pdf)
