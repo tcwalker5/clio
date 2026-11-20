@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Firm Closures{% endblock %}
+{% block content %}
+<h1>Firm Closures</h1>
+<p class="subtitle">Days that don't count as working days for <a href="/utilization">Utilization</a>. Every San Diego Superior Court holiday is listed automatically. Check <strong>Firm open</strong> on any day the court is closed but the firm works, and it counts as a working day again. Add a firm-only closure below for a day the firm is closed but the court isn't. Saved as soon as you click.</p>
+
+{% if error %}
+<div class="panel"><p class="error-text">{{ error }}</p></div>
+{% endif %}
+
+<div class="panel">
+  <div class="util-year-nav">
+    <a class="btn secondary" href="/utilization/holidays?year={{ year - 1 }}">&larr; {{ year - 1 }}</a>
+    <h2>{{ year }}</h2>
+    <a class="btn secondary" href="/utilization/holidays?year={{ year + 1 }}">{{ year + 1 }} &rarr;</a>
+  </div>
+  <div class="table-scroll">
+  <table class="nowrap">
+    <thead><tr><th>Date</th><th>Day</th><th>Closure</th><th>Source</th><th>Firm open</th><th></th></tr></thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>{{ r.day }}</td>
+        <td>{{ r.weekday }}</td>
+        <td>{{ r.name }}</td>
+        <td>{% if r.source == "court" %}Court holiday{% else %}Firm closure{% endif %}</td>
+        <td>
+          {% if r.source == "court" %}
+          <form method="post" action="/utilization/holidays/open" class="util-inline-form">
+            <input type="hidden" name="day" value="{{ r.day }}">
+            <input type="hidden" name="year" value="{{ year }}">
+            <input type="hidden" name="firm_open" value="0">
+            <input type="checkbox" name="firm_open" value="1" {% if r.firm_open %}checked{% endif %}
+                   onchange="this.form.submit()" aria-label="Firm open on {{ r.name }}">
+          </form>
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          {% if r.source == "firm" %}
+          <form method="post" action="/utilization/holidays/remove" class="util-inline-form">
+            <input type="hidden" name="day" value="{{ r.day }}">
+            <input type="hidden" name="year" value="{{ year }}">
+            <button type="submit" class="secondary">Remove</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Add a firm closure</h2>
+  <form method="post" action="/utilization/holidays/add" class="util-filters">
+    <label>Date <input type="date" name="day" required></label>
+    <label>Name <input type="text" name="name" placeholder="e.g. Office closed — move"></label>
+    <button type="submit">Add</button>
+  </form>
+</div>
+{% endblock %}

@@ -113,6 +113,7 @@ clio/
 │   ├── collections_flarpl.py     # Collections helper             → reference/billing-monitors.md
 │   ├── collections_payment_plan.py  # Collections helper          → reference/billing-monitors.md
 │   ├── staff_unbilled_monitor.py # Staff Unbilled Report — unbilled activity by staff member (read-only) → reference/billing-monitors.md
+│   ├── utilization_monitor.py    # Utilization — hours vs. 6h/working-day target, court holidays + firm closures (read-only) → reference/billing-monitors.md
 │   ├── client_assignment.py      # Client Assignment — Responsible/Originating Attorney, Responsible Staff → reference/client-assignment.md
 │   ├── soa_now_audit.py          # Case Closing — filed SoA/NoW/dismissal on open matters + closed-matter trust refunds → reference/soa-now-audit.md
 │   ├── date_calculator.py        # Date Calculator — two-date duration, length-of-marriage flag → reference/date-calculator.md
@@ -160,7 +161,7 @@ clio/
 │       ├── db.py                 #   SQLite schema (data/clio_dashboard.db)
 │       ├── preview_store.py      #   in-memory dry-run-preview -> confirm-and-post handoff
 │       ├── routes_*.py           #   one router per app (bradford/printer/calendar/legs/
-│       │                         #   ringcentral/papercut/trust/collections/staff_unbilled/
+│       │                         #   ringcentral/papercut/trust/collections/staff_unbilled/utilization/
 │       │                         #   client_assignment/soa_now_audit/date_calculator/
 │       │                         #   equalizer/moore_marsden)
 │       ├── templates/            #   Jinja2 templates
@@ -203,7 +204,7 @@ The web dashboard (`src/web/app.py`) wraps every other subproject with a browser
 | Bradford Invoice Import, Legs Expenses | `src/bradford_invoice.py`, `src/legs_expenses.py` | `reference/invoices.md` | No — open manually |
 | Printer Expenses, PaperCut Shared Account Sync | `src/printer_expenses.py`, `src/generate_papercut_accounts.py`, `src/papercut_balance_migration.py` | `reference/printer-papercut.md` | No — open manually |
 | RingCentral Directory Sync | `src/ringcentral_directory.py` | `reference/ringcentral.md` | No — open manually |
-| Trust Monitor, Collections, Staff Unbilled Report | `src/trust_monitor.py`, `src/collections_*.py`, `src/staff_unbilled_monitor.py` | `reference/billing-monitors.md` | No — open manually |
+| Trust Monitor, Collections, Staff Unbilled Report, Utilization | `src/trust_monitor.py`, `src/collections_*.py`, `src/staff_unbilled_monitor.py`, `src/utilization_monitor.py` | `reference/billing-monitors.md` | No — open manually |
 | Client Assignment | `src/client_assignment.py` | `reference/client-assignment.md` | No — open manually |
 | Case Closing (formerly SoA/NoW Close Audit) | `src/soa_now_audit.py` | `reference/soa-now-audit.md` | No — open manually |
 | Date Calculator | `src/date_calculator.py` | `reference/date-calculator.md` | No — open manually |

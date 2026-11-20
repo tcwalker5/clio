@@ -197,6 +197,7 @@ from web.routes_ringcentral import router as ringcentral_router  # noqa: E402
 from web.routes_soa_now_audit import router as soa_now_audit_router  # noqa: E402
 from web.routes_staff_unbilled import router as staff_unbilled_router  # noqa: E402
 from web.routes_trust import router as trust_router  # noqa: E402
+from web.routes_utilization import router as utilization_router  # noqa: E402
 
 app.include_router(bradford_router)
 app.include_router(calendar_router)
@@ -212,3 +213,4 @@ app.include_router(ringcentral_router)
 app.include_router(soa_now_audit_router)
 app.include_router(staff_unbilled_router)
 app.include_router(trust_router)
+app.include_router(utilization_router)

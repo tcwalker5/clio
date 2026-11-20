@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Utilization{% endblock %}
+{% macro status_badge(u) -%}
+  {%- if u.status == "ok" -%}<span class="badge ok">&#9650; On pace</span>
+  {%- elif u.status == "warn" -%}<span class="badge warn">&#9679; Slightly behind</span>
+  {%- elif u.status == "err" -%}<span class="badge err">&#9660; Behind</span>
+  {%- else -%}<span class="badge">No days elapsed</span>{%- endif -%}
+{%- endmacro %}
+{% macro pct(value) -%}{{ "%.0f%%"|format(value * 100) if value is not none else "—" }}{%- endmacro %}
+{% macro user_link(uid) -%}
+/utilization?period={{ filters.period }}&user={{ uid }}&start={{ filters.start }}&end={{ filters.end }}&nonbillable={{ 1 if filters.nonbillable else 0 }}
+{%- endmacro %}
+{% block content %}
+<h1>Utilization</h1>
+<p class="subtitle">Hours entered in Clio against a target of {{ hours_per_day|default(6)|int }} hours per working day. Working days are weekdays minus the days the firm is closed, which start from the San Diego Superior Court holidays (<a href="/utilization/holidays">edit closures</a>). The thermometer's top is the target for the whole period. The line is where they should be by now, counted through yesterday, while hours include anything entered today.</p>
+
+<form class="util-filters" method="get" action="/utilization" id="util-filters">
+  <label>Period
+    <select name="period" id="util-period">
+      {% for key, label in periods.items() %}
+      <option value="{{ key }}" {% if filters.period == key %}selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <span class="util-custom" {% if filters.period != "custom" %}hidden{% endif %}>
+    <label>From <input type="date" name="start" value="{{ filters.start }}"></label>
+    <label>To <input type="date" name="end" value="{{ filters.end }}"></label>
+    <button type="submit">Go</button>
+  </span>
+  <label>Staff
+    <select name="user">
+      <option value="firm">Whole firm</option>
+      {% if report %}{% for u in report.staff %}
+      <option value="{{ u.user_id }}" {% if filters.user == u.user_id|string %}selected{% endif %}>{{ u.name }}</option>
+      {% endfor %}{% endif %}
+    </select>
+  </label>
+  <input type="hidden" name="nonbillable" value="0">
+  <label class="util-toggle"><input type="checkbox" name="nonbillable" value="1" {% if filters.nonbillable %}checked{% endif %}> Count non-billable time</label>
+</form>
+
+{% if error %}
+<div class="panel"><p class="error-text">{{ error }}</p></div>
+{% endif %}
+
+{% if report %}
+{% set u = selected %}
+{% set scale = [u.full_target, u.hours, 1]|max %}
+{% set top_y = 24 %}{% set base_y = 304 %}{% set span = base_y - top_y %}
+{% set fill_y = base_y - (u.hours / scale) * span %}
+{% set pace_y = base_y - (u.pace_target / scale) * span %}
+{% set target_y = base_y - (u.full_target / scale) * span %}
+{# Late in a period pace and target sit a few px apart; push the labels apart so they don't overlap. #}
+{% set labels_close = (pace_y - target_y) < 16 %}
+{% set color = {"ok": "var(--ok)", "warn": "var(--warn)", "err": "var(--err)"}.get(u.status, "var(--text-muted)") %}
+<div class="panel util-main">
+  <svg class="util-thermo" viewBox="0 0 260 370" role="img"
+       aria-label="{{ u.name }}: {{ '%.1f'|format(u.hours) }} hours of a {{ '%.1f'|format(u.pace_target) }}-hour pace target and {{ '%.1f'|format(u.full_target) }}-hour period target">
+    <rect x="80" y="{{ top_y - 8 }}" width="44" height="{{ span + 30 }}" rx="22" fill="var(--bg)" stroke="var(--border)" stroke-width="2"></rect>
+    <circle cx="102" cy="332" r="30" fill="var(--bg)" stroke="var(--border)" stroke-width="2"></circle>
+    <rect x="88" y="{{ fill_y }}" width="28" height="{{ base_y - fill_y + 20 }}" rx="4" fill="{{ color }}">
+      <title>{{ '%.1f'|format(u.hours) }} hours entered</title>
+    </rect>
+    <circle cx="102" cy="332" r="22" fill="{{ color }}"></circle>
+    <line x1="72" x2="132" y1="{{ target_y }}" y2="{{ target_y }}" stroke="var(--text-muted)" stroke-width="2" stroke-dasharray="4 3"><title>Period target: {{ '%.1f'|format(u.full_target) }} h</title></line>
+    <text x="138" y="{{ target_y - 6 if labels_close else target_y + 4 }}" class="util-svg-label">Target {{ '%.0f'|format(u.full_target) }} h</text>
+    {% if u.pace_target and u.pace_target < u.full_target %}
+    <line x1="68" x2="136" y1="{{ pace_y }}" y2="{{ pace_y }}" stroke="var(--text)" stroke-width="3"><title>Pace through {{ '{:%a %b} {}'.format(report.through, report.through.day) if report.through else '' }}: {{ '%.1f'|format(u.pace_target) }} h</title></line>
+    <text x="142" y="{{ pace_y + 14 if labels_close else pace_y + 4 }}" class="util-svg-label util-svg-strong">Pace {{ '%.0f'|format(u.pace_target) }} h</text>
+    {% endif %}
+    <text x="72" y="{{ [fill_y + 4, 24]|max }}" text-anchor="end" class="util-svg-label util-svg-strong">{{ '%.1f'|format(u.hours) }} h</text>
+  </svg>
+
+  <div class="util-stats">
+    <h2>{{ u.name }}{% if u.user_id is none %} <span class="util-muted">({{ u.people }} staff)</span>{% endif %}</h2>
+    <p class="util-muted">{{ '{:%b} {}, {}'.format(report.first, report.first.day, report.first.year) }} – {{ '{:%b} {}, {}'.format(report.last, report.last.day, report.last.year) }} · {{ report.elapsed_working_days }} of {{ report.working_days }} working days elapsed{% if report.through %} (through {{ '{:%a %b} {}'.format(report.through, report.through.day) }}){% endif %}</p>
+    <div class="util-hero">
+      <strong>{{ pct(u.pct_of_pace) }}</strong>
+      <span>of pace {{ status_badge(u) }}</span>
+    </div>
+    <div class="summary-bar">
+      <div class="summary-stat"><strong>{{ '%.1f'|format(u.hours) }}</strong>hours{% if filters.nonbillable and u.non_billable_hours %} ({{ '%.1f'|format(u.non_billable_hours) }} non-billable){% endif %}</div>
+      <div class="summary-stat"><strong>{{ '%.1f'|format(u.pace_target) }}</strong>pace target</div>
+      <div class="summary-stat"><strong>{{ '%.1f'|format(u.full_target) }}</strong>period target · {{ pct(u.pct_of_full) }}</div>
+      <div class="summary-stat"><strong>${{ u.earned|money }}</strong>earned (billable hrs × rate)</div>
+      {% if filters.nonbillable %}
+      <div class="summary-stat"><strong>${{ u.non_billable_value|money }}</strong>non-billable value (not earned)</div>
+      {% else %}
+      <div class="summary-stat"><strong>{{ '%.1f'|format(u.non_billable_hours) }}</strong>non-billable hours (not counted)</div>
+      {% endif %}
+    </div>
+    {% if report.clipped_to_clio_start %}
+    <p class="util-muted">Starts {{ '{:%b} {}, {}'.format(report.first, report.first.day, report.first.year) }}: that's when the firm began entering time in Clio, so earlier days aren't counted against the target.</p>
+    {% endif %}
+    {% if report.cached_as_of %}
+    <p class="util-muted">Months before last month were loaded from Clio {{ report.cached_as_of|local_time }}. <a href="{{ user_link(filters.user) }}&refresh=1">Refresh from Clio</a> (re-pulls every month in the range, so a year takes a few minutes).</p>
+    {% endif %}
+    {% if report.closures %}
+    <p class="util-muted">Closed this period: {% for c in report.closures %}{{ c.name }} ({{ c.day[5:].replace('-', '/') }}){% if not loop.last %}, {% endif %}{% endfor %}</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="panel">
+  <h2>All staff</h2>
+  <div class="table-scroll">
+  <table class="nowrap">
+    <thead><tr>
+      <th>Staff</th><th>Hours</th><th>Pace Target</th><th>% of Pace</th><th></th>
+      <th>Period Target</th><th>% of Target</th><th>Earned</th><th>Non-billable Hours</th>
+    </tr></thead>
+    <tbody>
+      {% for s in report.staff + [report.firm] %}
+      <tr class="{% if s.user_id is none %}util-firm-row{% endif %}{% if s is sameas selected %} util-selected{% endif %}">
+        <td><a class="clio-link" href="{{ user_link(s.user_id if s.user_id is not none else 'firm') }}">{{ s.name }}</a></td>
+        <td>{{ '%.1f'|format(s.hours) }}</td>
+        <td>{{ '%.1f'|format(s.pace_target) }}</td>
+        <td>{{ pct(s.pct_of_pace) }}</td>
+        <td>{{ status_badge(s) }}</td>
+        <td>{{ '%.1f'|format(s.full_target) }}</td>
+        <td>{{ pct(s.pct_of_full) }}</td>
+        <td>${{ s.earned|money }}</td>
+        <td>{{ '%.1f'|format(s.non_billable_hours) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endif %}
+
+<script>
+// Filters apply as soon as they change. A custom range waits for Go, since
+// two dates have to be picked first.
+(function () {
+  var form = document.getElementById("util-filters");
+  var custom = form.querySelector(".util-custom");
+  form.querySelectorAll("select, input[type=checkbox]").forEach(function (el) {
+    el.addEventListener("change", function () {
+      if (el.id === "util-period" && el.value === "custom") { custom.hidden = false; return; }
+      form.submit();
+    });
+  });
+})();
+</script>
+{% endblock %}

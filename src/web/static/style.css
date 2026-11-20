@@ -611,3 +611,29 @@ form.stacked .password-field input[type="password"] { padding-right: 2.6rem; mar
     }
     .dropzone.dragover { background: #2a2013; }
 }
+
+/* Utilization (/utilization) */
+.util-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem 1.25rem; margin-top: 1rem; }
+.util-filters label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.8rem; color: var(--text-muted); }
+.util-filters select, .util-filters input[type="date"], .util-filters input[type="text"] {
+    padding: 0.45rem 0.6rem; border: 1px solid var(--border); border-radius: var(--radius);
+    font-size: 0.9rem; background: var(--panel); color: var(--text);
+}
+.util-filters .util-custom { display: flex; align-items: flex-end; gap: 0.75rem; }
+.util-filters .util-custom[hidden] { display: none; }
+.util-filters label.util-toggle { flex-direction: row; align-items: center; gap: 0.4rem; font-size: 0.9rem; color: var(--text); padding-bottom: 0.5rem; }
+.util-main { display: flex; gap: 2rem; align-items: center; flex-wrap: wrap; }
+.util-thermo { width: 230px; max-width: 100%; height: auto; flex-shrink: 0; }
+.util-svg-label { font-family: var(--font-mono); font-size: 12px; fill: var(--text-muted); }
+.util-svg-strong { fill: var(--text); font-weight: 600; }
+.util-stats { flex: 1; min-width: 16rem; }
+.util-stats h2 { margin: 0 0 0.2rem; }
+.util-muted { color: var(--text-muted); font-size: 0.85rem; font-weight: 400; }
+.util-hero { display: flex; align-items: baseline; gap: 0.75rem; flex-wrap: wrap; margin: 0.75rem 0 0.25rem; }
+.util-hero strong { font-family: var(--font-mono); font-size: 2.6rem; line-height: 1; color: var(--text); }
+.util-hero span { color: var(--text-muted); display: flex; align-items: center; gap: 0.5rem; }
+tr.util-firm-row td { font-weight: 600; border-top: 2px solid var(--border); }
+tr.util-selected td { background: var(--bg); }
+.util-year-nav { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.util-year-nav h2 { margin: 0; }
+.util-inline-form { display: inline; margin: 0; }

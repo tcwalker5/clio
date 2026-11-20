@@ -746,3 +746,75 @@ the page's own live run) already wrote to `output/`.
 
 ---
 
+
+# Utilization
+
+**Modules:** `src/utilization_monitor.py`, dashboard pages at `/utilization`
+and `/utilization/holidays` (`src/web/routes_utilization.py`,
+`src/web/templates/utilization.html`, `utilization_holidays.html`) — added
+2026-10-30 (Ted). Admin-only, read-only against Clio.
+
+**What it shows:** hours each staff member has entered against a target of
+**6 hours per working day** (`TARGET_HOURS_PER_DAY`), for This month / Last
+month / This quarter / This year / Year to date / Last year / a custom range,
+for one person or the whole firm. A thermometer scaled to the **full period's
+target**, with a **pace line** = working days elapsed × 6, counted through
+*yesterday* (today is still being entered; hours do include today's entries).
+Headline is **% of pace**; % of the full target is secondary. For a finished
+period, pace = full target. Status: on pace ≥100%, slightly behind ≥85%,
+behind below that.
+
+**Why full-period scale + pace line, not a thermometer shrunk to days
+elapsed (decided 2026-10-30):** a shrunk scale hides how much of the period
+is left; the pace line gives the same "relative to today" comparison on one
+bar. Pace counts *working* days, not calendar days, so weekends/holidays
+early or late in a month don't skew it.
+
+**Clio time starts 2026-06-01 (`CLIO_TIME_START`):** Jan–Apr 2026 have no
+time entries and May has 10 strays (checked 2026-10-30), so a period starting
+earlier is measured from June 1 instead, and the page says so. Last year
+shows an error rather than 0%.
+
+**Who's measured:** every enabled Clio user except Ted and Dalinah
+(`EXCLUDED_USER_IDS` — they don't carry a billing target), all with the same
+target. The whole-firm target is per-person target × staff count, so any
+enabled user who doesn't bill time (0 hours) pulls the firm % down — add them
+to `EXCLUDED_USER_IDS` if they shouldn't count.
+
+**Hours & dollars (confirmed live 2026-10-30):**
+- TimeEntry only — expenses excluded.
+- Hours = `rounded_quantity_in_hours` (the 0.1h billing increment), not the
+  raw timer `quantity_in_hours`.
+- A billable entry's value is `total`; a **non-billable entry has `total:
+  null`** and its value in `non_billable_total`. "Earned" = billable only;
+  non-billable value is shown separately, never added to earned.
+- Non-billable *hours* count toward utilization by default; the page's
+  "Count non-billable time" toggle (CLI `--billable-only`) leaves them out.
+
+**Closed days — `utilization_holidays`:** `court_holidays(year)` generates the
+California judicial holidays as SD Superior Court observes them (Saturday →
+preceding Friday, Sunday → Monday; Columbus Day is *not* one). Verified
+against every 2026 closure notice on sdcourt.ca.gov (see
+`tests/test_utilization.py`). Rows are seeded per year on first use
+(`source='court'`, never deleted — only toggled **Firm open**, which makes it
+a working day again). Firm-only closures (`source='firm'`) are added/removed
+on `/utilization/holidays`; weekends and already-listed dates are rejected.
+A one-off court closure (e.g. emergency) is not generated — add it as a firm
+closure if the firm closed too.
+
+**Month cache — `utilization_month_cache`:** Clio allows 50 requests a minute
+and a month is ~15 pages of 200, so a live year takes several minutes (the
+first attempt hit a real 429). Entries are fetched a whole month at a time and
+cached; **this month and last month are always fetched live**, older months
+come from the cache. Edits to older entries (late write-downs, re-dated time)
+only show after "Refresh from Clio" on the page (`?refresh=1`) or `--refresh`
+on the CLI, which re-fetch every month in the range. Deleted entries likewise.
+
+## Workflow
+```powershell
+uv run src/utilization_monitor.py                    # this month, everyone
+uv run src/utilization_monitor.py --period ytd
+uv run src/utilization_monitor.py --start 2026-07-01 --end 2026-09-30 --billable-only
+uv run src/utilization_monitor.py --period last_year --refresh
+```
+Or visit `/utilization` — same pipeline.
