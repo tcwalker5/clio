@@ -333,6 +333,20 @@ Deliberately session-scoped (`PREVIEWS[token]["invoice_number_overrides"]` /
 is scan-specific correction for one statement, not a recurring client-name issue that'd
 apply to next month's statement too.
 
+**Editing a matched line (added 2026-11-02):** every Matched row has an Edit dropdown:
+new amount and/or date (`/legs/edit-line`), move it to another matter
+(`/legs/change-matter`, this page only — *not* saved to `legs_manual_matter_map.csv`), or
+Skip it (`/legs/skip-line`; skipped lines get their own table with Restore, and still count
+in reconciliation). Edited rows are badged; "Undo my edits" (`/legs/undo-line`) drops a
+line's amount/date/matter changes. All session-scoped in `PREVIEWS[token]`, like the
+invoice-#/amount fixes above.
+
+**Statement row OCR without "Orig." (fixed 2026-11-02):** the Oct 2026 statement's last
+row OCR'd as `INV #1610347. . Amount $50.00.` — the regex required "Orig." to follow at
+most one period, so the row was dropped and page 40 was falsely reported "not found on
+the statement" with the total $50 short. `_STATEMENT_LINE_RE` now allows any run of
+periods/spaces around an optional "Orig".
+
 **Billing rule:** `price = <Legs' invoice total from the Statement, or a staff-asserted
 amount override>`, `quantity = 1` —
 at cost, no markup (firm decision). `payload["data"]` is the only thing ever POSTed to

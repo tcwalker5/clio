@@ -68,11 +68,50 @@ def _rebuild(entry: dict) -> legs_expenses.RunResult:
     parsed = entry["parsed"]
     invoices = legs_expenses.apply_manual_overrides(
         parsed.invoices, parsed.statement_amounts,
-        entry["invoice_number_overrides"], entry["amount_overrides"],
+        entry["invoice_number_overrides"], entry["amount_overrides"], entry["date_overrides"],
     )
     return legs_expenses.build_result(
         parsed.stem, invoices, parsed.statement_amounts, entry["matter_data"],
+        page_matter_overrides=entry["matter_overrides"], skipped_pages=entry["skipped_pages"],
     )
+
+
+def _edited_fields(entry: dict | None) -> dict[int, list[str]]:
+    """page -> which fields staff changed on it this session, so the Matched
+    table can mark edited rows."""
+    edited: dict[int, list[str]] = {}
+    if entry:
+        for label, key in (("amount", "amount_overrides"), ("date", "date_overrides"),
+                           ("matter", "matter_overrides")):
+            for page in entry[key]:
+                edited.setdefault(page, []).append(label)
+    return edited
+
+
+def _render_preview(request: Request, token: str, entry: dict | None,
+                    result, error: str | None) -> HTMLResponse:
+    from web.app import render
+    return render(request, "legs.html", result=result, token=token if entry else None,
+                  error=error, live=False, filename=entry["input_path"].name if entry else "",
+                  edited=_edited_fields(entry))
+
+
+async def _update_and_rebuild(request: Request, token: str, change) -> HTMLResponse:
+    """Shared by the per-line edit routes: change(entry) mutates the session's
+    overrides and returns an error message or None, then everything is
+    re-matched from the cached OCR/Clio data (see _rebuild)."""
+    entry = PREVIEWS.get(token)
+    result = None
+    error = None
+    if not entry:
+        error = "This preview has expired — please upload the file again."
+    else:
+        error = change(entry)
+        try:
+            result = await run_in_threadpool(_rebuild, entry)
+        except (FileNotFoundError, RuntimeError) as e:
+            error = str(e)
+    return _render_preview(request, token, entry, result, error)
 
 
 def _confirm_and_post(entry: dict) -> legs_expenses.RunResult:
@@ -149,6 +188,9 @@ async def legs_preview(
             "input_path": dest, "parsed": parsed, "matter_data": matter_data,
             "invoice_number_overrides": {},  # page_number -> corrected invoice number, this session only
             "amount_overrides": {},          # page_number -> corrected dollar amount, this session only
+            "date_overrides": {},            # page_number -> ISO date, from a line's Edit
+            "matter_overrides": {},          # page_number -> matter_id, from a line's "Change matter"
+            "skipped_pages": set(),          # matched lines not to post
         }
     except (FileNotFoundError, RuntimeError) as e:
         error = str(e)
@@ -157,7 +199,7 @@ async def legs_preview(
                  "has the file open (antivirus scan, a PDF viewer). Try again in a few seconds.")
 
     return render(request, "legs.html", result=result, token=token,
-                  error=error, live=False, filename=dest.name)
+                  error=error, live=False, filename=dest.name, edited={})
 
 
 @router.post("/resolve-exception", response_class=HTMLResponse)
@@ -188,8 +230,7 @@ async def legs_resolve_exception(
         except (FileNotFoundError, RuntimeError) as e:
             error = str(e)
 
-    return render(request, "legs.html", result=result, token=token if entry else None,
-                  error=error, live=False, filename=entry["input_path"].name if entry else "")
+    return _render_preview(request, token, entry, result, error)
 
 
 @router.post("/resolve-amount", response_class=HTMLResponse)
@@ -241,8 +282,89 @@ async def legs_resolve_amount(
             except (FileNotFoundError, RuntimeError) as e:
                 error = str(e)
 
-    return render(request, "legs.html", result=result, token=token if entry else None,
-                  error=error, live=False, filename=entry["input_path"].name if entry else "")
+    return _render_preview(request, token, entry, result, error)
+
+
+@router.post("/edit-line", response_class=HTMLResponse)
+async def legs_edit_line(
+    request: Request,
+    token: str = Form(...),
+    page: int = Form(...),
+    amount: str = Form(""),
+    date: str = Form(""),
+    _: None = Depends(require_auth),
+):
+    """A matched line's amount and/or date, read off its invoice page. Session-
+    scoped like /resolve-amount — a correction to this statement only."""
+    def change(entry: dict) -> str | None:
+        if not amount.strip() and not date.strip():
+            return "Enter an amount and/or a date before saving."
+        parsed_amount = None
+        if amount.strip():
+            try:
+                parsed_amount = float(amount.strip().replace("$", "").replace(",", ""))
+            except ValueError:
+                return f"'{amount}' isn't a valid dollar amount."
+            if parsed_amount <= 0:
+                return "The amount must be more than $0 — use Skip to leave a line out."
+        if date.strip() and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date.strip()):
+            return f"'{date}' isn't a valid date."
+        if parsed_amount is not None:
+            entry["amount_overrides"][page] = parsed_amount
+        if date.strip():
+            entry["date_overrides"][page] = date.strip()
+        return None
+    return await _update_and_rebuild(request, token, change)
+
+
+@router.post("/change-matter", response_class=HTMLResponse)
+async def legs_change_matter(
+    request: Request,
+    token: str = Form(...),
+    page: int = Form(...),
+    matter_id: int = Form(...),
+    _: None = Depends(require_auth),
+):
+    """Posts one line to a different matter. Unlike /resolve-exception this
+    is NOT saved to legs_manual_matter_map.csv — it's for this one invoice
+    page, not every future invoice with the same client name."""
+    def change(entry: dict) -> str | None:
+        entry["matter_overrides"][page] = matter_id
+        return None
+    return await _update_and_rebuild(request, token, change)
+
+
+@router.post("/skip-line", response_class=HTMLResponse)
+async def legs_skip_line(
+    request: Request,
+    token: str = Form(...),
+    page: int = Form(...),
+    skip: int = Form(1),
+    _: None = Depends(require_auth),
+):
+    """skip=1 leaves a matched line out of Confirm & Post; skip=0 restores it."""
+    def change(entry: dict) -> str | None:
+        if skip:
+            entry["skipped_pages"].add(page)
+        else:
+            entry["skipped_pages"].discard(page)
+        return None
+    return await _update_and_rebuild(request, token, change)
+
+
+@router.post("/undo-line", response_class=HTMLResponse)
+async def legs_undo_line(
+    request: Request,
+    token: str = Form(...),
+    page: int = Form(...),
+    _: None = Depends(require_auth),
+):
+    """Drops every amount/date/matter change made to one line this session."""
+    def change(entry: dict) -> str | None:
+        for key in ("amount_overrides", "date_overrides", "matter_overrides"):
+            entry[key].pop(page, None)
+        return None
+    return await _update_and_rebuild(request, token, change)
 
 
 @router.post("/confirm", response_class=HTMLResponse)

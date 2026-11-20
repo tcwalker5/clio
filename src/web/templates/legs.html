@@ -113,10 +113,12 @@
   </table>
   {% endif %}
 
+  {% set edited = edited|default({}) %}
+  {% set editable = token and not live %}
   {% if result.payloads %}
   <h3>{{ "Posted entries" if live else "Matched entries" }}</h3>
   <table>
-    <thead><tr><th>Page</th><th>Client</th><th>Date</th><th>Amount</th><th>Note</th></tr></thead>
+    <thead><tr><th>Page</th><th>Client</th><th>Date</th><th>Amount</th><th>Note</th>{% if editable %}<th>Edit</th>{% endif %}</tr></thead>
     <tbody>
       {% for p in result.payloads %}
       {% set d = p.data %}
@@ -125,7 +127,77 @@
         <td>{{ result.matter_names.get(d.matter.id, d.matter.id) }}</td>
         <td>{{ d.date }}</td>
         <td>${{ "%.2f"|format(d.price) }}</td>
+        <td>{{ d.note }}{% if p.page in edited %} <span class="badge warn">edited: {{ edited[p.page]|join(", ") }}</span>{% endif %}</td>
+        {% if editable %}
+        <td>
+          <details>
+            <summary>Edit</summary>
+            <div style="display:flex; flex-direction:column; gap:0.5rem; margin-top:0.5rem; min-width:16rem;">
+              <form method="post" action="/legs/edit-line" style="display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+                <input type="hidden" name="token" value="{{ token }}">
+                <input type="hidden" name="page" value="{{ p.page }}">
+                <input type="text" name="amount" placeholder="${{ '%.2f'|format(d.price) }}" title="New amount — leave blank to keep" style="width:6.5rem;">
+                <input type="date" name="date" title="New date — leave blank to keep">
+                <button type="submit">Save</button>
+              </form>
+              <form method="post" action="/legs/change-matter" style="display:flex; align-items:center; gap:0.4rem;">
+                <input type="hidden" name="token" value="{{ token }}">
+                <input type="hidden" name="page" value="{{ p.page }}">
+                <input type="hidden" name="matter_id" class="matter-search-id" required>
+                <div class="matter-search">
+                  <input type="text" class="matter-search-input" placeholder="Change matter…" autocomplete="off">
+                  <div class="matter-search-results"></div>
+                </div>
+                <button type="submit">Move</button>
+              </form>
+              <div style="display:flex; gap:0.4rem;">
+                <form method="post" action="/legs/skip-line">
+                  <input type="hidden" name="token" value="{{ token }}">
+                  <input type="hidden" name="page" value="{{ p.page }}">
+                  <input type="hidden" name="skip" value="1">
+                  <button type="submit">Skip — don't post</button>
+                </form>
+                {% if p.page in edited %}
+                <form method="post" action="/legs/undo-line">
+                  <input type="hidden" name="token" value="{{ token }}">
+                  <input type="hidden" name="page" value="{{ p.page }}">
+                  <button type="submit">Undo my edits</button>
+                </form>
+                {% endif %}
+              </div>
+            </div>
+          </details>
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if result.skipped %}
+  <h3>Skipped <span class="badge">won't be posted</span></h3>
+  <table>
+    <thead><tr><th>Page</th><th>Client</th><th>Date</th><th>Amount</th><th>Note</th>{% if editable %}<th></th>{% endif %}</tr></thead>
+    <tbody>
+      {% for p in result.skipped %}
+      {% set d = p.data %}
+      <tr>
+        <td><a href="/legs/thumbnail/{{ result.stem }}/{{ p.page }}" target="_blank"><img src="/legs/thumbnail/{{ result.stem }}/{{ p.page }}" loading="lazy" alt="Page {{ p.page }}" title="Page {{ p.page }} — click to open full size" style="width:70px;height:auto;border:1px solid var(--border);border-radius:4px;"></a></td>
+        <td>{{ result.matter_names.get(d.matter.id, d.matter.id) }}</td>
+        <td>{{ d.date }}</td>
+        <td>${{ "%.2f"|format(d.price) }}</td>
         <td>{{ d.note }}</td>
+        {% if editable %}
+        <td>
+          <form method="post" action="/legs/skip-line">
+            <input type="hidden" name="token" value="{{ token }}">
+            <input type="hidden" name="page" value="{{ p.page }}">
+            <input type="hidden" name="skip" value="0">
+            <button type="submit">Restore</button>
+          </form>
+        </td>
+        {% endif %}
       </tr>
       {% endfor %}
     </tbody>
@@ -143,7 +215,7 @@
 
 <script src="/static/dropzone.js"></script>
 <script>initDropzone('dropzone', 'file-input', 'upload-form');</script>
-{% if result and result.exceptions and token %}
+{% if result and token and not live and (result.exceptions or result.payloads) %}
 <script src="/static/matter_search.js"></script>
 <script>initMatterSearch({{ result.all_matters | tojson | safe }});</script>
 {% endif %}

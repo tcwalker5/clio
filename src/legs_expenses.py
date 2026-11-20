@@ -282,8 +282,12 @@ def save_page_thumbnail(page: pdfplumber.page.Page, dest: Path) -> None:
 # Page classification and parsing
 # ---------------------------------------------------------------------------
 
+# "[.\s]*" around "Orig." because OCR sometimes drops the word but keeps its
+# period — real row, Oct 2026: "INV #1610347. . Amount $50.00." The old
+# "\.?\s*" missed it, so the statement looked $50 short and that invoice
+# page was reported "not found on the statement".
 _STATEMENT_LINE_RE = re.compile(
-    r"INV\s*#?\s*([A-Z0-9]{6,10})\.?\s*(?:Orig\.?\s*)?Amount\D*?([\d,]+\.\d{2})",
+    r"INV\s*#?\s*([A-Z0-9]{6,10})[.\s]*(?:Orig\w*[.\s]*)?Amount\D*?([\d,]+\.\d{2})",
     re.IGNORECASE,
 )
 
@@ -479,6 +483,7 @@ def apply_manual_overrides(
     invoices: list[ParsedInvoice], statement_amounts: dict[str, float],
     invoice_number_overrides: dict[int, str],
     amount_overrides: dict[int, float],
+    date_overrides: dict[int, str] | None = None,
 ) -> list[ParsedInvoice]:
     """Corrects a page's OCR'd invoice number and/or dollar amount — no new
     OCR needed, since both the invoices and the Statement were already
@@ -493,6 +498,8 @@ def apply_manual_overrides(
     have it at all (confirmed real case: a page's invoice number was read
     correctly off the scan but genuinely wasn't a Statement line item).
     `amount_overrides` always wins when both are given for the same page.
+    `date_overrides` (ISO dates) replaces the OCR'd invoice date — part of the
+    dashboard's per-line Edit, along with amount and matter.
 
     Deliberately session-scoped (kept in routes_legs.py's PREVIEWS, not a
     persistent file like MANUAL_MATTER_MAP) — this is scan-specific
@@ -502,19 +509,21 @@ def apply_manual_overrides(
     Returns a new list; `invoices` itself is untouched so the full overrides
     can be freely re-applied from scratch (e.g. after a correction is
     edited) without compounding onto a previous correction."""
-    if not invoice_number_overrides and not amount_overrides:
+    date_overrides = date_overrides or {}
+    if not invoice_number_overrides and not amount_overrides and not date_overrides:
         return invoices
     out = []
     for inv in invoices:
         number = inv.invoice_number
         amount = inv.statement_amount
+        date = date_overrides.get(inv.page_number, inv.date)
         if inv.page_number in invoice_number_overrides:
             number = _normalize_invoice_number(invoice_number_overrides[inv.page_number]) or number
             amount = statement_amounts.get(number)
         if inv.page_number in amount_overrides:
             amount = amount_overrides[inv.page_number]
-        if number != inv.invoice_number or amount != inv.statement_amount:
-            out.append(replace(inv, invoice_number=number, statement_amount=amount))
+        if number != inv.invoice_number or amount != inv.statement_amount or date != inv.date:
+            out.append(replace(inv, invoice_number=number, statement_amount=amount, date=date))
         else:
             out.append(inv)
     return out
@@ -544,10 +553,17 @@ def build_payloads(
     matters: dict[str, int | None],
     manual_map: dict[str, int] | None = None,
     opposing_party_by_last_name: dict[str, int | None] | None = None,
+    page_matter_overrides: dict[int, int] | None = None,
 ) -> tuple[list[dict], list[dict], list[dict]]:
-    """Returns (payloads, exceptions, firm_overhead)."""
+    """Returns (payloads, exceptions, firm_overhead).
+
+    page_matter_overrides (page_number -> matter_id) is the dashboard's
+    per-line "Change matter": it wins over every name-matching tier, for this
+    one page of this one statement only (unlike legs_manual_matter_map.csv,
+    which applies to a client name on every future statement too)."""
     manual_map = MANUAL_MATTER_MAP if manual_map is None else manual_map
     opposing_party_by_last_name = opposing_party_by_last_name or {}
+    page_matter_overrides = page_matter_overrides or {}
     payloads: list[dict] = []
     exceptions: list[dict] = []
     firm_overhead: list[dict] = []
@@ -570,6 +586,13 @@ def build_payloads(
                 "suggested_match": "", "suggested_matter_id": "",
             })
             logging.warning("Invoice %s (p%d): no statement amount found", inv.invoice_number, inv.page_number)
+            continue
+
+        if inv.page_number in page_matter_overrides:
+            matter_id = page_matter_overrides[inv.page_number]
+            logging.info("Invoice %s (p%d): $%.2f  -> matter %s (changed on dashboard)",
+                         inv.invoice_number, inv.page_number, inv.statement_amount, matter_id)
+            payloads.append(_payload(inv, matter_id))
             continue
 
         if not inv.client_raw:
@@ -661,26 +684,30 @@ def build_payloads(
                             f" — did you mean {suggestion[0]}?" if suggestion else "")
             continue
 
-        data = {
-            "type": "ExpenseEntry",
-            "date": inv.date or datetime.today().strftime("%Y-%m-%d"),
-            "matter": {"id": matter_id},
-            "expense_category": {"id": EXPENSE_CATEGORY_ID},
-            "quantity": 1,
-            "price": inv.statement_amount,
-            # 2026-09-01, at Ted's request: the OCR'd service-description
-            # body (inv.note_text) wasn't coming through cleanly enough to
-            # be worth including on the actual Clio expense — date and
-            # amount are already correct via the fields above regardless,
-            # so the note is now just vendor + invoice number for traceability.
-            "note": f"Legs Legal Support — Invoice L{inv.invoice_number}",
-        }
-        # page is a sibling key, never sent to Clio (see post_entry, which
-        # POSTs payload["data"] alone) — dashboard-only, so a matched row
-        # can still link to its source page's thumbnail.
-        payloads.append({"data": data, "page": inv.page_number})
+        payloads.append(_payload(inv, matter_id))
 
     return payloads, exceptions, firm_overhead
+
+
+def _payload(inv: ParsedInvoice, matter_id: int) -> dict:
+    data = {
+        "type": "ExpenseEntry",
+        "date": inv.date or datetime.today().strftime("%Y-%m-%d"),
+        "matter": {"id": matter_id},
+        "expense_category": {"id": EXPENSE_CATEGORY_ID},
+        "quantity": 1,
+        "price": inv.statement_amount,
+        # 2026-09-01, at Ted's request: the OCR'd service-description
+        # body (inv.note_text) wasn't coming through cleanly enough to
+        # be worth including on the actual Clio expense — date and
+        # amount are already correct via the fields above regardless,
+        # so the note is now just vendor + invoice number for traceability.
+        "note": f"Legs Legal Support — Invoice L{inv.invoice_number}",
+    }
+    # page is a sibling key, never sent to Clio (see post_entry, which
+    # POSTs payload["data"] alone) — dashboard-only, so a matched row
+    # can still link to its source page's thumbnail.
+    return {"data": data, "page": inv.page_number}
 
 
 # ---------------------------------------------------------------------------
@@ -772,6 +799,7 @@ class RunResult:
     payloads: list[dict] = field(default_factory=list)
     exceptions: list[dict] = field(default_factory=list)
     firm_overhead: list[dict] = field(default_factory=list)
+    skipped: list[dict] = field(default_factory=list)  # matched payloads staff chose not to post
     reconciliation_ok: bool = True
     reconciliation_note: str = ""
     total_entries: int = 0
@@ -859,11 +887,17 @@ def build_result(
     matter_data: MatterData,
     output_dir: Path = Path("output"),
     matter_filter: str = "",
+    page_matter_overrides: dict[int, int] | None = None,
+    skipped_pages: set[int] | None = None,
 ) -> RunResult:
     """The cheap, re-run-many-times phase: matching + reconciliation + output
     files. No OCR, no Clio API call — safe (and fast) to call again after
     every exception resolution, using cached parse_statement_pdf/
-    fetch_matter_data output."""
+    fetch_matter_data output.
+
+    skipped_pages: matched lines staff chose not to post (dashboard "Skip").
+    They still count in reconciliation — skipping is a billing decision, not
+    a parsing one — and are listed in result.skipped so they can be restored."""
     if matter_filter:
         f = matter_filter.upper()
         invoices = [inv for inv in invoices if inv.client_raw and f in inv.client_raw.upper()]
@@ -879,9 +913,18 @@ def build_result(
 
     payloads, exceptions, firm_overhead = build_payloads(
         invoices, matter_data.matters, effective_manual_matter_map(), matter_data.opposing_party_by_last_name,
+        page_matter_overrides,
     )
+    skipped_pages = skipped_pages or set()
+    skipped = [p for p in payloads if p["page"] in skipped_pages]
+    payloads = [p for p in payloads if p["page"] not in skipped_pages]
+    for p in skipped:
+        logging.info("Page %d: skipped on dashboard — not posting", p["page"])
 
-    matter_names = {mid: name for name, mid in matter_data.matters.items() if mid}
+    # From matters_raw, not the last-name index: a last name shared by two
+    # open matters maps to None there, so a line matched to one of them (by
+    # a manual override or "Change matter") showed its bare matter id.
+    matter_names = {int(m["id"]): m["display_number"] for m in matter_data.matters_raw if m.get("display_number")}
     all_matters = sorted(
         (
             {"id": int(m["id"]), "name": m["display_number"]}
@@ -890,7 +933,7 @@ def build_result(
         key=lambda m: m["name"],
     )
     result = RunResult(
-        stem=stem, payloads=payloads, exceptions=exceptions, firm_overhead=firm_overhead,
+        stem=stem, payloads=payloads, exceptions=exceptions, firm_overhead=firm_overhead, skipped=skipped,
         reconciliation_ok=reconciliation_ok, reconciliation_note=reconciliation_note,
         total_entries=len(invoices), matter_names=matter_names, all_matters=all_matters,
     )
