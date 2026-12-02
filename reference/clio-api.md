@@ -49,3 +49,9 @@ embedded, including `page_token`) — fetch it as-is. Re-extracting a token and 
 your own params dict around it produces a URL nested inside a query param value, which
 Clio rejects with `"page_token is invalid"` once there's a page 2. `matter_matching.py`
 and `clio_users.py` both follow `next` directly for this reason.
+
+**Offset paging stops at 10,000 records (confirmed live 2026-11-24).** Past that,
+`/documents.json` returns 422 `page_token is now out of bounds ... use unlimited cursor
+pagination`. Passing `order=id(asc)` on the first request switches to cursor paging,
+and following `next` from there walked all ~37,000 documents without error. Any
+full-account listing (documents especially) needs `order=id(asc)`.
