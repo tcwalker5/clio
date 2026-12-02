@@ -104,9 +104,20 @@ FIELD_LABELS = {
     "responsible_staff": "Responsible Staff",
 }
 
+# "No paralegal needed" (Ted, 2026-12-02 — e.g. a prenup): Responsible Staff
+# is a Clio User field, so it can only ever hold a real (licensed) user and
+# can't be set to "none" through the API (see the module docstring). Instead
+# the matter's own "No Paralegal needed" checkbox custom field (created by Ted
+# in Clio 2026-12-02, id 20864253, matched here by exact name) records the
+# decision. A blank Responsible Staff plus this box selected counts as
+# filled, not missing. If a real paralegal is assigned, their name wins.
+NO_PARALEGAL_FIELD_NAME = "No Paralegal needed"
+NO_PARALEGAL_LABEL = "No paralegal needed"
+
 MATTER_ASSIGNMENT_FIELDS = (
     "id,display_number,status,client{name},"
-    "responsible_attorney{id,name},originating_attorney{id,name},responsible_staff{id,name}"
+    "responsible_attorney{id,name},originating_attorney{id,name},responsible_staff{id,name},"
+    "custom_field_values{id,field_name,value}"
 )
 
 
@@ -173,10 +184,29 @@ class MatterAssignment:
     responsible_staff_id: int | None
     responsible_staff_name: str
     matter_status: str = "open"  # "open" | "pending" | "closed", lowercased
+    no_paralegal_needed: bool = False  # Clio's "No Paralegal needed" checkbox
+
+    @property
+    def staff_not_needed(self) -> bool:
+        """Blank Responsible Staff that was deliberately left blank."""
+        return not self.responsible_staff_id and self.no_paralegal_needed
+
+    @property
+    def responsible_staff_display(self) -> str:
+        """Paralegal's name, NO_PARALEGAL_LABEL, or "" if genuinely missing."""
+        if self.responsible_staff_name:
+            return self.responsible_staff_name
+        return NO_PARALEGAL_LABEL if self.no_paralegal_needed else ""
+
+    def missing_fields(self) -> list[str]:
+        missing = [f for f in ("originating_attorney", "responsible_attorney") if not getattr(self, f + "_id")]
+        if not self.responsible_staff_id and not self.no_paralegal_needed:
+            missing.append("responsible_staff")
+        return missing
 
     @property
     def missing_count(self) -> int:
-        return sum(1 for v in (self.responsible_attorney_id, self.originating_attorney_id, self.responsible_staff_id) if not v)
+        return len(self.missing_fields())
 
     @property
     def missing_any(self) -> bool:
@@ -226,6 +256,7 @@ def fetch_matters_for_assignment(session: requests.Session, status: str = "open"
             responsible_staff_id=rs.get("id"),
             responsible_staff_name=rs.get("name") or "",
             matter_status=(m.get("status") or "").lower(),
+            no_paralegal_needed=_checkbox_value(m, NO_PARALEGAL_FIELD_NAME),
         ))
     result.sort(key=lambda x: x.display_number)
     return result
@@ -245,7 +276,7 @@ def write_report_csv(matters: list[MatterAssignment], path: Path) -> None:
                 m.display_number,
                 m.originating_attorney_name or "—",
                 m.responsible_attorney_name or "—",
-                m.responsible_staff_name or "—",
+                m.responsible_staff_display or "—",
             ])
 
 
@@ -260,10 +291,13 @@ def _counts_by_name(matters: list[MatterAssignment], name_attr: str, roster_name
     means Clio's data and this list have drifted apart."""
     seen = Counter(getattr(m, name_attr) for m in matters)
     unassigned = seen.pop("", 0)
+    not_needed = seen.pop(NO_PARALEGAL_LABEL, 0)
     unknown = set(seen) - set(roster_names)
     if unknown:
         raise RuntimeError(f"Matter(s) assigned to unexpected name(s) not in the fixed roster: {sorted(unknown)}")
     result = [(name, seen.get(name, 0)) for name in roster_names]
+    if not_needed:
+        result.append((NO_PARALEGAL_LABEL, not_needed))
     if unassigned:
         result.append(("Unassigned", unassigned))
     return result
@@ -277,7 +311,7 @@ def build_caseload(matters: list[MatterAssignment]) -> tuple[list[tuple[str, int
     for Dahann Bowers and 59 unset), so a chart of it wouldn't tell staff
     anything they don't already know."""
     attorney_counts = _counts_by_name(matters, "responsible_attorney_name", ATTORNEY_NAMES)
-    paralegal_counts = _counts_by_name(matters, "responsible_staff_name", PARALEGAL_NAMES)
+    paralegal_counts = _counts_by_name(matters, "responsible_staff_display", PARALEGAL_NAMES)
     return attorney_counts, paralegal_counts
 
 
@@ -645,6 +679,75 @@ def update_matter_field(session: requests.Session, matter_id: int, field: str, u
     raise RuntimeError(f"Failed to update matter {matter_id} {field}: gave up after rate limiting")
 
 
+def _checkbox_value(matter: dict, field_name: str) -> bool:
+    for cfv in matter.get("custom_field_values") or []:
+        if cfv.get("field_name") == field_name:
+            v = cfv.get("value")
+            return v is True or str(v).lower() == "true"
+    return False
+
+
+_custom_field_id_cache: dict[str, int] = {}
+
+
+def _find_matter_custom_field_id(session: requests.Session, field_name: str) -> int:
+    if field_name in _custom_field_id_cache:
+        return _custom_field_id_cache[field_name]
+    resp = _get_with_retry(
+        session, f"{BASE_URL}/api/v4/custom_fields.json",
+        params={"parent_type": "Matter", "query": field_name, "fields": "id,name"},
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Failed to look up custom fields: {resp.status_code} {resp.text[:200]}")
+    for cf in resp.json().get("data", []):
+        if cf.get("name") == field_name:
+            _custom_field_id_cache[field_name] = int(cf["id"])
+            return _custom_field_id_cache[field_name]
+    raise RuntimeError(f"Could not find a {field_name!r} custom field on Matter in this Clio account")
+
+
+def fetch_staff_state(session: requests.Session, matter_id: int) -> dict:
+    """Current Responsible Staff + the "No Paralegal needed" checkbox record
+    for one matter: {"staff_name", "cfv_id", "no_paralegal_needed"}."""
+    resp = _get_with_retry(
+        session, f"{BASE_URL}/api/v4/matters/{matter_id}.json",
+        params={"fields": "id,responsible_staff{id,name},custom_field_values{id,field_name,value}"},
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Failed to fetch matter {matter_id}: {resp.status_code} {resp.text[:200]}")
+    data = resp.json()["data"]
+    cfv_id = None
+    for cfv in data.get("custom_field_values") or []:
+        if cfv.get("field_name") == NO_PARALEGAL_FIELD_NAME:
+            cfv_id = cfv["id"]
+            break
+    return {
+        "staff_name": (data.get("responsible_staff") or {}).get("name") or "",
+        "cfv_id": cfv_id,
+        "no_paralegal_needed": _checkbox_value(data, NO_PARALEGAL_FIELD_NAME),
+    }
+
+
+def set_no_paralegal_needed(session: requests.Session, matter_id: int, value: bool, cfv_id: str | None = None) -> None:
+    """Selects/unselects the matter's "No Paralegal needed" checkbox. PATCHes
+    the existing CustomFieldValue by its own id when the matter already has
+    one (a bare custom_field{id} 422s "already exists" in that case, see
+    soa_now_audit.set_soa_now_filed()), else creates it via custom_field{id}."""
+    if cfv_id:
+        entry = {"id": cfv_id, "value": value}
+    else:
+        entry = {"custom_field": {"id": _find_matter_custom_field_id(session, NO_PARALEGAL_FIELD_NAME)}, "value": value}
+    logging.info("PATCH matter %s %r -> %s", matter_id, NO_PARALEGAL_FIELD_NAME, value)
+    resp = session.patch(
+        f"{BASE_URL}/api/v4/matters/{matter_id}.json",
+        json={"data": {"custom_field_values": [entry]}},
+    )
+    if resp.status_code != 200:
+        logging.error("Failed to set matter %s %r: %s %s", matter_id, NO_PARALEGAL_FIELD_NAME, resp.status_code, resp.text[:300])
+        raise RuntimeError(f"Failed to update matter {matter_id} {NO_PARALEGAL_FIELD_NAME!r}: {resp.status_code} {resp.text[:300]}")
+    logging.info("Set matter %s %r -> %s", matter_id, NO_PARALEGAL_FIELD_NAME, value)
+
+
 def run_pipeline() -> list[MatterAssignment]:
     setup_logging(Path("logs"))
     session = build_session()
@@ -661,7 +764,7 @@ def main() -> None:
     for m in matters:
         if not m.missing_any:
             continue
-        gaps = [FIELD_LABELS[f] for f in ASSIGNMENT_FIELDS if getattr(m, f + "_id") is None]
+        gaps = [FIELD_LABELS[f] for f in m.missing_fields()]
         print(f"{m.display_number:<30} missing: {', '.join(gaps)}")
 
 

@@ -18,6 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 import client_assignment
+import soa_now_audit
 from web.auth import clio_session, require_login
 
 router = APIRouter(prefix="/assignments", tags=["assignments"])
@@ -30,6 +31,9 @@ router = APIRouter(prefix="/assignments", tags=["assignments"])
 # this app (Collections' trust-request badges, etc.), not a 4th team member.
 CATEGORICAL_COLORS = ["#2a78d6", "#eb6834", "#1baf7a"]
 UNASSIGNED_COLOR = "#898781"
+# "No paralegal needed" is a deliberate choice, not a gap or a person: a
+# lighter neutral so it reads apart from both the team and "Unassigned".
+NOT_NEEDED_COLOR = "#c9c6bc"
 
 
 def build_pie_chart(counts: list[tuple[str, int]], size: int = 200) -> dict:
@@ -49,6 +53,8 @@ def build_pie_chart(counts: list[tuple[str, int]], size: int = 200) -> dict:
     for name, count in counts:
         if name == "Unassigned":
             color = UNASSIGNED_COLOR
+        elif name == client_assignment.NO_PARALEGAL_LABEL:
+            color = NOT_NEEDED_COLOR
         else:
             color = CATEGORICAL_COLORS[color_index % len(CATEGORICAL_COLORS)]
             color_index += 1
@@ -114,19 +120,48 @@ async def assignments_home(request: Request, status: str = "open", user: dict = 
 
 @router.post("/set")
 async def set_assignment(
-    matter_id: int = Form(...), field: str = Form(...), user_id: int = Form(...),
+    matter_id: int = Form(...), field: str = Form(...), user_id: str = Form(...),
     user: dict = Depends(require_login),
 ):
     if field not in client_assignment.ASSIGNMENT_FIELDS:
         return JSONResponse({"error": f"Unknown field: {field}"}, status_code=400)
 
     def _do() -> str:
+        session = clio_session(user)
+
+        # "No paralegal needed" (Responsible Staff only): selects the matter's
+        # "No Paralegal needed" checkbox in Clio and leaves Responsible Staff
+        # blank. Refused if a paralegal is already assigned, since the API
+        # can't blank that field; it has to be removed in Clio first.
+        if user_id == "none":
+            if field != "responsible_staff":
+                raise ValueError(f"That's not a valid choice for {client_assignment.FIELD_LABELS[field]}")
+            state = client_assignment.fetch_staff_state(session, matter_id)
+            if state["staff_name"]:
+                raise ValueError(
+                    f"{state['staff_name']} is assigned as Responsible Staff. Remove them from the matter "
+                    "in Clio first, then choose \"No paralegal needed\" here."
+                )
+            if not state["no_paralegal_needed"]:
+                client_assignment.set_no_paralegal_needed(session, matter_id, True, state["cfv_id"])
+            return client_assignment.NO_PARALEGAL_LABEL
+
+        try:
+            uid = int(user_id)
+        except ValueError:
+            raise ValueError(f"That's not a valid choice for {client_assignment.FIELD_LABELS[field]}")
         attorneys, paralegals = client_assignment.get_assignable_users()
         roster = attorneys if client_assignment.FIELD_ROSTER[field] == "attorney" else paralegals
-        if user_id not in {u["id"] for u in roster}:
+        if uid not in {u["id"] for u in roster}:
             raise ValueError(f"That's not a valid choice for {client_assignment.FIELD_LABELS[field]}")
-        session = clio_session(user)
-        return client_assignment.update_matter_field(session, matter_id, field, user_id)
+        name = client_assignment.update_matter_field(session, matter_id, field, uid)
+        # A real paralegal now assigned: unselect "No Paralegal needed" so
+        # Clio doesn't say both.
+        if field == "responsible_staff":
+            state = client_assignment.fetch_staff_state(session, matter_id)
+            if state["no_paralegal_needed"]:
+                client_assignment.set_no_paralegal_needed(session, matter_id, False, state["cfv_id"])
+        return name
 
     try:
         name = await run_in_threadpool(_do)
@@ -142,8 +177,16 @@ async def set_assignment(
 async def assignments_close_check(matter_id: int, user: dict = Depends(require_login)):
     def _do() -> dict:
         session = clio_session(user)
+        # Clio's own "NoW/SoA or dismissal filed" checkbox wins outright
+        # (Ted, 2026-12-01): selected means staff already confirmed the
+        # filing, so close without the document scan. Only when it's not
+        # selected does the filename scan below run, unchanged.
+        if soa_now_audit.is_soa_now_marked(session, matter_id):
+            return {"can_close": True, "marked_in_clio": True, "filed": [], "unfiled": [],
+                    "no_documents_in_clio": False}
         findings = client_assignment.find_soa_now_documents(session, matter_id)
         readiness = client_assignment.evaluate_close_readiness(findings)
+        readiness["marked_in_clio"] = False
         # Only worth the extra call when nothing turned up at all — tells
         # apart "nothing filed" from "this matter's files were never
         # migrated into Clio," which point staff to different next steps.
@@ -177,16 +220,20 @@ async def assignments_close(
             # so it stands out in the log file as a gate that was skipped —
             # this project's "auditability" rule means every write is
             # inspectable, including the times a safety check was bypassed.
-            logging.warning("Matter %s closed via override — SoA/NoW-in-Pleadings check was bypassed", matter_id)
+            logging.warning("Matter %s closed via override — SoA/NoW checkbox and document check were bypassed", matter_id)
         else:
             # Re-checked server-side, not just trusted from the client —
             # same "validate again on the server" posture as /assignments/set's
             # roster check, since close_check's result is only ever advisory
-            # input to the browser until this point.
+            # input to the browser until this point. Same order as
+            # close_check: the Clio checkbox first, the scan only if unset.
+            if soa_now_audit.is_soa_now_marked(session, matter_id):
+                logging.info("Matter %s close: %r selected in Clio", matter_id, soa_now_audit.SOA_NOW_FIELD_NAME)
+                return client_assignment.close_matter(session, matter_id)
             findings = client_assignment.find_soa_now_documents(session, matter_id)
             readiness = client_assignment.evaluate_close_readiness(findings)
             if not readiness["can_close"]:
-                raise ValueError("No Substitution of Attorney / Notice of Withdrawal found in Pleadings — file it before closing this matter.")
+                raise ValueError("'NoW/SoA or dismissal filed' isn't selected in Clio, and no filed Substitution of Attorney / Notice of Withdrawal was found — file it before closing this matter.")
         return client_assignment.close_matter(session, matter_id)
 
     try:

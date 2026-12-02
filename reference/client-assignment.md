@@ -136,7 +136,45 @@ against `display_number`, uppercased for the comparison (not relying on Clio alw
 returning it uppercase, just not assuming otherwise). Confirmed live: 176 open
 matters came back with both names confirmed absent from the result.
 
+## No paralegal needed
+
+**Added 2026-12-02 (Ted), for matters like a prenup that don't need a paralegal.**
+Responsible Staff is a Clio User field, so it can only hold a real licensed user,
+and the API can't set it to blank or "none" (see above). Instead, the Responsible
+Staff dropdown has a **"No paralegal needed"** option that selects the matter's
+**"No Paralegal needed"** checkbox custom field in Clio (created by Ted 2026-12-02,
+id `20864253`, matched by exact name via `NO_PARALEGAL_FIELD_NAME`). Responsible
+Staff stays blank in Clio.
+- Blank Responsible Staff plus the box selected counts as filled: not "missing", and
+  the row shows Complete. Case Load gives it its own "No paralegal needed" slice
+  (light neutral, apart from "Unassigned"). The print report and CSV show "No
+  paralegal needed".
+- Refused if a paralegal is already assigned (the API can't blank them). Remove the
+  paralegal in Clio first. The dropdown reverts on any refused save.
+- Picking a real paralegal **from this page's dropdown** unselects the box: after
+  saving Responsible Staff, `/assignments/set` re-reads the matter and PATCHes the
+  checkbox to false if it was selected. This does **not** happen when a paralegal is
+  assigned directly in Clio (Clio doesn't link the two fields), so a matter can end
+  up with both set. The dashboard then lets the paralegal's name win (row, Case
+  Load, report); only the stale tick in Clio remains. A "both set" marker on page
+  load was offered 2026-12-02 but not built.
+- Writes use the same existing-CustomFieldValue-id pattern as Case Closing's Mark
+  Filed. Live round trip (select, read, unselect) tested on DOE, JANE 2026-12-02.
+
 ## Close matter
+
+**Checks Clio's "NoW/SoA or dismissal filed" checkbox first (Ted, 2026-12-01).**
+Pressing Close reads that matter custom field (checkbox, id `19441518`) before
+anything else. Selected (value `true`) means the popup says so and offers Close
+Matter straight away, with no document scan. Not selected (`false` or no value)
+falls through to the document scan described below, which works the same as
+before, Close Anyway included. `/assignments/close` repeats the same check on the
+server. The reader is `soa_now_audit.is_soa_now_marked()`, sharing
+`SOA_NOW_FIELD_NAME` with Case Closing's Mark Filed. **The field was renamed in
+Clio** from "NoW or SoA filed" to "NoW/SoA or dismissal filed". Lookups match on
+the exact name, so the old constant had silently broken Case Closing: nothing
+showed as marked, and Mark Filed raised "Could not find" on matters with no stored
+value. If the field is renamed again, update the constant.
 
 **"Close" button per row, added 2026-09-21 (Ted)** — a fast way to cull the
 `/assignments` list without leaving the page: `POST /assignments/close` PATCHes

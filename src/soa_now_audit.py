@@ -60,7 +60,7 @@ that they lived in an in-memory cache lost on every dashboard restart. There is 
 progress UI yet (Ted, 2026-09-24, declined it for now); the trigger just
 blocks until the whole scan finishes.
 
-"Mark SoA/NoW Filed" writes directly to Clio's own "NoW or SoA filed"
+"Mark SoA/NoW Filed" writes directly to Clio's own "NoW/SoA or dismissal filed"
 matter custom field (checkbox type) — Clio is the source of truth (no
 local copy), same posture as moore_marsden/clio_matter_dates.py's Date of
 Marriage/Separation fields. A richer version (a Clio Note citing the
@@ -154,7 +154,12 @@ def _finding_kind(name: str) -> str | None:
 # matter custom field. Confirmed live 2026-09-23 this field already
 # exists on real matters (checkbox type, e.g. id "checkbox-1127268708" on
 # KOBS, MAUREEN, value false) — this tool didn't invent it.
-SOA_NOW_FIELD_NAME = "NoW or SoA filed"
+# Renamed in Clio to "NoW/SoA or dismissal filed" (confirmed live
+# 2026-12-01, custom field id 19441518, still a checkbox) — the old name
+# made every lookup by name miss: the page showed nothing as marked and
+# Mark Filed raised "Could not find ... custom field". Clio matches on the
+# exact name, so this has to follow any future rename too.
+SOA_NOW_FIELD_NAME = "NoW/SoA or dismissal filed"
 
 # Fields pulled for every open matter in one batched call — status +
 # custom_field_values so the "NoW or SoA filed" checkbox's live value
@@ -205,8 +210,25 @@ def _find_soa_now_field_id(session: requests.Session) -> int:
     raise RuntimeError(f"Could not find a {SOA_NOW_FIELD_NAME!r} custom field on Matter in this Clio account")
 
 
+def is_soa_now_marked(session: requests.Session, matter_id: int) -> bool:
+    """True if the matter's "NoW/SoA or dismissal filed" checkbox is
+    selected in Clio (value true). False when unselected (false) or the
+    matter has no value recorded for the field at all. Used by Client
+    Assignment's Close button as the first check before its document scan."""
+    resp = session.get(
+        f"{BASE_URL}/api/v4/matters/{matter_id}.json",
+        params={"fields": "custom_field_values{id,field_name,value}"},
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"Failed to fetch matter {matter_id}: {resp.status_code} {resp.text[:200]}")
+    for cfv in resp.json()["data"].get("custom_field_values") or []:
+        if cfv.get("field_name") == SOA_NOW_FIELD_NAME:
+            return cfv.get("value") is True or str(cfv.get("value")).lower() == "true"
+    return False
+
+
 def set_soa_now_filed(session: requests.Session, matter_id: int, marked: bool) -> None:
-    """PATCHes the matter's "NoW or SoA filed" checkbox custom field.
+    """PATCHes the matter's "NoW/SoA or dismissal filed" checkbox custom field.
     Same "check for an existing CustomFieldValue id first" pattern as
     moore_marsden/clio_matter_dates.py's update_matter_dates() — confirmed
     live 2026-09-23 this field already has a pre-existing (value: false)

@@ -28,7 +28,7 @@
         <td>{{ m.display_number }}</td>
         <td>{{ m.originating_attorney_name or "—" }}</td>
         <td>{{ m.responsible_attorney_name or "—" }}</td>
-        <td>{{ m.responsible_staff_name or "—" }}</td>
+        <td>{{ m.responsible_staff_display or "—" }}</td>
       </tr>
       {% endfor %}
     </tbody>

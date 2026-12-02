@@ -190,7 +190,7 @@ Fixed by scoping the selector to `.panel[data-matter-id]`.
 
 ## Mark SoA/NoW Filed
 
-**Writes directly to Clio's own "NoW or SoA filed" matter custom field** (checkbox
+**Writes directly to Clio's own "NoW/SoA or dismissal filed" matter custom field** (named "NoW or SoA filed" until it was renamed in Clio; the constant was updated 2026-12-01) (checkbox
 type) — revised 2026-09-23 (Ted: "I just want the custom field to be marked") from an
 original version that kept its own local `soa_now_audit_marks` SQLite table instead,
 which nothing outside this dashboard could see (dropped same day). **This field

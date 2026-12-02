@@ -2,7 +2,7 @@
 {% block title %}Client Assignment{% endblock %}
 {% block content %}
 <h1>Client Assignment</h1>
-<p class="subtitle">Matters missing a Responsible Attorney, Originating Attorney, or Responsible Staff assignment. Pick a name from any dropdown to save it immediately to Clio — note that a field can be reassigned later.</p>
+<p class="subtitle">Matters missing a Responsible Attorney, Originating Attorney, or Responsible Staff assignment. Pick a name from any dropdown to save it immediately to Clio — note that a field can be reassigned later. For matters that don't need a paralegal (e.g. a prenup), choose "No paralegal needed" under Responsible Staff.</p>
 
 {% if error %}
 <div class="panel"><p class="error-text">{{ error }}</p></div>
@@ -67,11 +67,12 @@
           </select>
         </td>
         <td>
-          <select class="assign-select" data-matter-id="{{ m.matter_id }}" data-field="responsible_staff" onchange="setAssignment(this)" style="padding:0.3rem 0.4rem;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font-size:0.85rem;">
-            <option value="" {% if not m.responsible_staff_id %}selected{% endif %} disabled>— Select —</option>
+          <select class="assign-select" data-matter-id="{{ m.matter_id }}" data-field="responsible_staff" data-prev="{{ m.responsible_staff_id or ('none' if m.staff_not_needed else '') }}" onchange="setAssignment(this)" style="padding:0.3rem 0.4rem;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font-size:0.85rem;">
+            <option value="" {% if not m.responsible_staff_id and not m.staff_not_needed %}selected{% endif %} disabled>— Select —</option>
             {% for p in paralegals %}
             <option value="{{ p.id }}" {% if p.id == m.responsible_staff_id %}selected{% endif %}>{{ p.name }}</option>
             {% endfor %}
+            <option value="none" {% if m.staff_not_needed %}selected{% endif %}>No paralegal needed</option>
           </select>
         </td>
         <td class="status-cell">
@@ -119,14 +120,26 @@ async function setAssignment(select) {
     const body = await resp.json();
     select.disabled = false;
     if (resp.ok && body.success) {
+      select.dataset.prev = userId;
       updateRowStatus(select.closest("tr"));
     } else {
+      revertSelect(select);
       alert(body.error || "Couldn't save — try again.");
     }
   } catch (e) {
     select.disabled = false;
+    revertSelect(select);
     alert("Couldn't save — try again.");
   }
+}
+
+// A refused save (e.g. "No paralegal needed" while a paralegal is still
+// assigned in Clio) puts the dropdown back to what Clio actually has, so the
+// page never shows a choice that wasn't saved. Only the Responsible Staff
+// dropdown tracks data-prev; the others keep their old behavior.
+function revertSelect(select) {
+  if (select.dataset.prev === undefined) return;
+  select.value = select.dataset.prev;
 }
 
 // No server round-trip needed to know a row's new status — every field that
@@ -169,7 +182,7 @@ function openCloseModal(row, button) {
     `${CLIO_BASE_URL}/nc/#/matters/${encodeURIComponent(row.dataset.matterId)}/document_management`;
   document.getElementById("close-modal-title").textContent = "Close Matter";
   document.getElementById("close-modal-message").textContent =
-    "Checking Correspondence, Pleadings, and Conformed Copies for a Substitution of Attorney or Notice of Withdrawal...";
+    "Checking the \"NoW/SoA or dismissal filed\" field in Clio, then Correspondence, Pleadings, and Conformed Copies if it isn't selected...";
   document.getElementById("close-modal-override-btn").style.display = "none";
   document.getElementById("close-modal-confirm-btn").style.display = "none";
   document.getElementById("close-modal-overlay").style.display = "flex";
@@ -185,7 +198,9 @@ function closeModalDismiss() {
   closeModalButton = null;
 }
 
-// Before actually closing a matter, check whether a Substitution of
+// First the matter's "NoW/SoA or dismissal filed" checkbox in Clio — if
+// selected, that alone allows the close (Ted, 2026-12-01). Otherwise,
+// check whether a Substitution of
 // Attorney or Notice of Withdrawal has been FILED — i.e. found in Pleadings
 // or Conformed Copies, not just drafted in Correspondence. That's the only
 // condition this tool allows a close under without the override. The
@@ -209,6 +224,13 @@ async function closeMatter(button) {
     return;
   }
 
+  if (readiness.marked_in_clio) {
+    document.getElementById("close-modal-message").textContent =
+      "\"NoW/SoA or dismissal filed\" is selected in Clio.\n\nClose this matter?";
+    document.getElementById("close-modal-confirm-btn").style.display = "";
+    return;
+  }
+
   if (readiness.can_close) {
     const lines = readiness.filed.map((f) => `• ${f.name}\n  ${f.path}`).join("\n");
     document.getElementById("close-modal-message").textContent = `Filed:\n\n${lines}\n\nClose this matter?`;
@@ -219,9 +241,9 @@ async function closeMatter(button) {
   let msg;
   if (readiness.unfiled && readiness.unfiled.length) {
     const lines = readiness.unfiled.map((f) => `• ${f.name}  [${f.classification}]\n  ${f.path}`).join("\n");
-    msg = `Found, but not confirmed filed:\n\n${lines}\n\n"prepared" means it's drafted/lodged in Pleadings but not confirmed the court has it — this needs a Conformed Copies match or a filename marked .Conf before this matter can be closed.`;
+    msg = `"NoW/SoA or dismissal filed" isn't selected in Clio.\n\nFound, but not confirmed filed:\n\n${lines}\n\n"prepared" means it's drafted/lodged in Pleadings but not confirmed the court has it — this needs a Conformed Copies match or a filename marked .Conf before this matter can be closed.`;
   } else {
-    msg = "No Notice of Withdrawal or Substitution of Attorney found. This matter can't be closed until one is confirmed filed (Conformed Copies, or a filename marked .Conf).";
+    msg = "\"NoW/SoA or dismissal filed\" isn't selected in Clio, and no Notice of Withdrawal or Substitution of Attorney was found. This matter can't be closed until one is confirmed filed (Conformed Copies, or a filename marked .Conf).";
     if (readiness.no_documents_in_clio) {
       msg += "\n\nThis matter has no documents in Clio at all — its files may still be on the legacy Y: drive. Check there as well.";
     }
