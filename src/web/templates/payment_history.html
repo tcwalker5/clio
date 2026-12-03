@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block title %}Payment History{% endblock %}
+{% block content %}
+<h1>Payment History</h1>
+<p class="subtitle">Every bill on a matter with the payments and credits applied to it, and how each was paid. Copy it straight into an email for the client. Read-only — nothing here changes Clio.</p>
+
+{% if error %}
+<div class="panel"><p class="error-text">{{ error }}</p></div>
+{% endif %}
+
+<div class="panel">
+  <form method="get" action="/payment-history" style="display:flex; align-items:flex-end; gap:0.75rem;">
+    <input type="hidden" name="matter_id" class="matter-search-id" value="{{ matter.id if matter else '' }}">
+    <div class="matter-search">
+      <label style="display:block; font-size:0.85rem; color:var(--text-muted); margin-bottom:0.3rem;">Matter (open or closed)</label>
+      <input type="text" name="matter_name" class="matter-search-input" placeholder="Search matter name…" autocomplete="off" style="width:20rem;" value="{{ matter.name if matter else '' }}">
+      <div class="matter-search-results"></div>
+    </div>
+    {% if matter %}<a class="btn secondary" href="/payment-history">Clear</a>{% endif %}
+  </form>
+</div>
+
+{% if matter and history %}
+<div class="panel">
+  <h2 style="margin-top:0;">Include</h2>
+  <form method="get" action="/payment-history" id="filter-form">
+    <input type="hidden" name="matter_id" value="{{ matter.id }}">
+    <input type="hidden" name="picked" value="1">
+    <div style="display:flex; align-items:flex-end; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.9rem;">
+      <label style="font-size:0.85rem; color:var(--text-muted);">From<br><input type="date" name="start" id="start" value="{{ start }}"></label>
+      <label style="font-size:0.85rem; color:var(--text-muted);">Through<br><input type="date" name="end" id="end" value="{{ end }}"></label>
+      <button type="button" class="btn secondary" onclick="setRange(3)">Last 3 months</button>
+      <button type="button" class="btn secondary" onclick="setRange(6)">Last 6 months</button>
+      <button type="button" class="btn secondary" onclick="setRange(0)">All dates</button>
+    </div>
+    <p class="subtitle" style="font-size:0.85rem;">A date range keeps bills issued in it, plus older bills that got a payment in it. Every payment on a kept bill is still listed, so its balance adds up.</p>
+    {% if history.all_bills %}
+    <div style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.3rem;">
+      Invoices — <a href="#" onclick="checkAll(true);return false;">all</a> · <a href="#" onclick="checkAll(false);return false;">none</a>
+    </div>
+    <div style="display:flex; flex-wrap:wrap; gap:0.35rem 1.2rem; margin-bottom:0.9rem;">
+      {% for b in history.all_bills %}
+      <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.9rem;">
+        <input type="checkbox" name="bill" value="{{ b.bill_id }}" class="bill-check"
+          {% if selected_bill_ids is none or b.bill_id in selected_bill_ids %}checked{% endif %}>
+        #{{ b.number }} <span style="color:var(--text-muted);">{{ b.issued_display }} · ${{ b.total|money }}</span>
+      </label>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <button type="submit" class="btn">Update</button>
+    <a class="btn secondary" href="/payment-history?matter_id={{ matter.id }}">Reset</a>
+  </form>
+</div>
+
+{% set mismatched = history.bills | selectattr("balance_mismatch") | list %}
+{% if mismatched %}
+<div class="panel">
+  <p class="error-text" style="margin:0;">
+    Check in Clio before sending — the payments listed don't add up to Clio's own balance for:
+    {% for b in mismatched %}#{{ b.number }} (adds to ${{ b.balance|money }}, Clio shows ${{ b.clio_balance|money }}){{ ", " if not loop.last }}{% endfor %}.
+    Often a duplicate or refunded payment. This warning is not copied.
+  </p>
+</div>
+{% endif %}
+
+<div class="panel">
+  <div style="display:flex; align-items:center; gap:0.75rem; margin-bottom:1rem;">
+    <button type="button" class="btn" onclick="copyForEmail()" {% if not history.bills %}disabled{% endif %}>Copy for email</button>
+    <span id="copy-status" style="font-size:0.9rem; color:var(--text-muted);"></span>
+  </div>
+
+  {% if not history.bills %}
+  <p class="subtitle">No bills match these choices.</p>
+  {% else %}
+  {# Everything inside #email-copy is what gets pasted into the email, so it
+     uses inline styles and fixed light colors only (email clients drop
+     stylesheets and don't follow the dashboard's theme). #}
+  <div style="background:#ffffff; border-radius:8px; padding:1rem; overflow-x:auto;">
+  <div id="email-copy" style="font-family:Arial,Helvetica,sans-serif; font-size:14px; color:#222222;">
+    <p style="margin:0 0 10px 0;"><strong>Payment history — {{ matter.name }}</strong><br>
+      <span style="color:#666666; font-size:13px;">As of {{ today_display }}{% if start or end %} · bills and payments from {{ start_display or "the beginning" }} through {{ end_display or "today" }}{% endif %}</span></p>
+    <p style="margin:0 0 12px 0;">Of <strong>${{ history.total_billed|money }}</strong> billed, <strong>${{ history.total_paid|money }}</strong> has been paid{% if history.paid_from_retainer %} (${{ history.paid_from_retainer|money }} of it from your retainer){% endif %}{% if history.total_credited %} and <strong>${{ history.total_credited|money }}</strong> credited{% endif %}. <strong>${{ history.total_balance|money }}</strong> remains due.</p>
+    <table style="border-collapse:collapse; font-size:14px; min-width:560px;">
+      <tr>
+        <th style="text-align:left; padding:6px 10px; border-bottom:2px solid #444444;">Date</th>
+        <th style="text-align:left; padding:6px 10px; border-bottom:2px solid #444444;">Description</th>
+        <th style="text-align:right; padding:6px 10px; border-bottom:2px solid #444444;">Billed</th>
+        <th style="text-align:right; padding:6px 10px; border-bottom:2px solid #444444;">Paid / Credited</th>
+        <th style="text-align:right; padding:6px 10px; border-bottom:2px solid #444444;">Balance</th>
+      </tr>
+      {% for b in history.bills %}
+      <tr style="background:#f2f2f2;">
+        <td style="padding:6px 10px; border-top:1px solid #cccccc;"><strong>{{ b.issued_display }}</strong></td>
+        <td style="padding:6px 10px; border-top:1px solid #cccccc;"><strong>Invoice {{ b.number }}</strong></td>
+        <td style="padding:6px 10px; border-top:1px solid #cccccc; text-align:right;"><strong>${{ b.total|money }}</strong></td>
+        <td style="padding:6px 10px; border-top:1px solid #cccccc;"></td>
+        <td style="padding:6px 10px; border-top:1px solid #cccccc;"></td>
+      </tr>
+      {% for a in b.applications %}
+      <tr>
+        <td style="padding:4px 10px;">{{ a.date_display }}</td>
+        <td style="padding:4px 10px 4px 26px;">{% if a.is_credit %}Credit{% if a.description %}: {{ a.description }}{% endif %}{% else %}Payment — {{ a.method }}{% endif %}</td>
+        <td style="padding:4px 10px;"></td>
+        <td style="padding:4px 10px; text-align:right;">${{ a.amount|money }}</td>
+        <td style="padding:4px 10px;"></td>
+      </tr>
+      {% else %}
+      <tr>
+        <td style="padding:4px 10px;"></td>
+        <td style="padding:4px 10px 4px 26px; color:#666666;"><em>No payments yet</em></td>
+        <td style="padding:4px 10px;"></td><td style="padding:4px 10px;"></td><td style="padding:4px 10px;"></td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <td style="padding:4px 10px;"></td>
+        <td style="padding:4px 10px 6px 26px; color:#444444;"><em>Remaining on invoice {{ b.number }}</em></td>
+        <td style="padding:4px 10px;"></td><td style="padding:4px 10px;"></td>
+        <td style="padding:4px 10px 6px 10px; text-align:right;"><strong>${{ b.balance|money }}</strong></td>
+      </tr>
+      {% endfor %}
+      <tr>
+        <td style="padding:8px 10px; border-top:2px solid #444444;"><strong>Total</strong></td>
+        <td style="padding:8px 10px; border-top:2px solid #444444;"></td>
+        <td style="padding:8px 10px; border-top:2px solid #444444; text-align:right;"><strong>${{ history.total_billed|money }}</strong></td>
+        <td style="padding:8px 10px; border-top:2px solid #444444; text-align:right;"><strong>${{ (history.total_paid + history.total_credited)|money }}</strong></td>
+        <td style="padding:8px 10px; border-top:2px solid #444444; text-align:right;"><strong>${{ history.total_balance|money }}</strong></td>
+      </tr>
+    </table>
+    {% if history.any_card %}<p style="margin:10px 0 0 0; font-size:12px; color:#666666;">Credit card processing fees are charged separately and are not included above.</p>{% endif %}
+  </div>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+<script src="/static/matter_search.js"></script>
+<script>
+initMatterSearch({{ all_matters | tojson | safe }}, true);
+
+function isoDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// months = 0 clears both dates (all dates).
+function setRange(months) {
+  const start = document.getElementById("start");
+  const end = document.getElementById("end");
+  if (!months) {
+    start.value = "";
+    end.value = "";
+    return;
+  }
+  const today = new Date();
+  const from = new Date(today.getFullYear(), today.getMonth() - months, today.getDate());
+  start.value = isoDate(from);
+  end.value = isoDate(today);
+}
+
+function checkAll(on) {
+  document.querySelectorAll(".bill-check").forEach((c) => { c.checked = on; });
+}
+
+// Puts the table on the clipboard as formatted HTML (pastes into Outlook/
+// Gmail as a real table) plus a plain-text fallback. Falls back to selecting
+// the block and copying, for browsers without the async clipboard API.
+async function copyForEmail() {
+  const el = document.getElementById("email-copy");
+  const status = document.getElementById("copy-status");
+  if (!el) return;
+  try {
+    await navigator.clipboard.write([new ClipboardItem({
+      "text/html": new Blob([el.innerHTML], { type: "text/html" }),
+      "text/plain": new Blob([el.innerText], { type: "text/plain" }),
+    })]);
+  } catch (e) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand("copy");
+    sel.removeAllRanges();
+  }
+  status.textContent = "Copied — paste into your email.";
+  setTimeout(() => { status.textContent = ""; }, 4000);
+}
+</script>
+{% endblock %}

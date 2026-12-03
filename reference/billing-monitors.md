@@ -629,6 +629,90 @@ Or just visit `/collections` — same live pipeline, rendered as a table.
 ---
 
 
+# Payment History
+
+**Modules:** `src/payment_history.py`, dashboard page at `/payment-history`
+(`src/web/routes_payment_history.py`, `src/web/templates/payment_history.html`).
+Admin-only (Billing & Expenses menu), shared `.env` token, read-only. Built
+2026-12-02 (Ted) for clients asking for a breakdown of what they've paid.
+
+**What it shows:** for one matter (open, pending or closed), every bill with
+the payments and credits applied to it underneath: date, amount, and how it
+was paid. Then "Remaining on invoice N", and a Total row. A summary sentence
+on top: billed / paid (and how much of that came from the retainer) /
+credited / still due. **Copy for email** puts the block on the clipboard as
+HTML with inline styles (Outlook/Gmail paste it as a real table) plus a
+plain-text fallback. Each Collections matter row links here ("Payment history").
+
+**Data, all confirmed live 2026-12-02:**
+- **Bills:** `/bills.json?matter_id=`, kept only for `state` `paid` /
+  `awaiting_payment` and `kind` `revenue_kind`. Clio keeps deleted/void
+  copies, sometimes under the same invoice number (31434 was both deleted and
+  paid on one matter). `trust_kind` bills are retainer deposit/replenishment
+  requests, not bills for work, so they're left out, and so are payments
+  applied to them.
+- **Payments/credits:** `/allocations.json?matter_id=&status=valid`, one row
+  per piece of a payment or credit applied to one bill. A payment split
+  across bills shows under each (a $6,532.60 card deposit was three
+  allocations of $316.80 + $1,785.00 + $4,430.80).
+- **How it was paid** (`RETAINER_LABEL`, `PAYMENT_METHOD_LABELS`,
+  `SOURCE_TYPE_LABELS`):
+  - `source_bank_account.type == "Trust"` means "Paid from retainer (trust)".
+  - Clio Payments (online) payments carry `Allocation.payment_type`: `card`,
+    `bank` (eCheck), `buy_now_pay_later`.
+  - Payments recorded by hand have no `payment_type`. Their method is
+    `Payment.payment_source_type`, the method staff pick in Clio's Record
+    Payment (enum per the spec's `Payment_base`: `check`, `cash`,
+    `wire_transfer`, `ach`, `eft`, `bank_account`, `zelle`, `venmo`, `paypal`,
+    `other`, ...). Read with one `/payments.json?ids[]=...` call per matter.
+    **`/payments.json` isn't in the spec's path list but works, and its
+    `matter_id` param is silently ignored** (returned every payment in the
+    account), so filter by `ids[]` only. `other`/blank show as plain
+    "Payment" rather than a guess. Zelle (outside Clio Payments) shows as
+    "Zelle" when it's recorded in Clio with that method.
+  - Live mix of 810 payments, 6/1 to 12/2/2026: 421 retainer, 308 card,
+    40 check, 31 eCheck, 5 pay over time, 2 other, 1 wire, 1 bank transfer,
+    1 blank.
+  - Parent type `CreditMemo` (courtesy credit, write-off, "Uncollectible")
+    shows as "Credit: description", not a payment.
+  - An unmapped `payment_type` or `payment_source_type` fails loud.
+- **Credit card processing fees are not in Clio billing at all** (Ted:
+  treat as a separate charge, overhead to the client, not the bill). Card
+  deposits matched the amounts applied to bills exactly in a live check, so
+  nothing needs excluding. The copy gets a one-line footnote saying fees
+  are separate whenever a card payment is listed.
+
+**Balance check (fail loud):** each bill's balance is computed (total minus
+payments minus credits) and compared with Clio's own `balance`. A mismatch
+shows an on-screen warning (never copied into the email) and a log WARNING.
+Real example found while building it: bill 30029 had two $60 card payments
+(7/3 and 9/3) applied to a $60 bill while Clio said $60 paid, so it adds to
+-$60 against Clio's $0. Possibly a duplicate charge; not investigated.
+
+**Filters:** date range (with Last 3 / 6 months shortcuts) and an invoice
+checklist, all on by default. A date range keeps bills **issued** in it plus
+older bills that **got a payment** in it. Every payment on a kept bill is
+listed, even one outside the range, so each bill's balance adds up. The
+`picked` form flag tells "checklist submitted with some unticked" apart
+from "first load / link from Collections, include all."
+
+**Matter picker** includes closed matters (clients ask about old bills), so
+the list is cached for 10 minutes (`_MATTERS_TTL`) instead of re-fetched on
+every page load.
+
+**Rate limit:** Clio allows 50 requests/minute. `_get()` retries on 429,
+honoring `Retry-After` (hit during the cross-matter reconciliation run).
+
+## Workflow
+```powershell
+# Read-only: CSV to output/payment_history_<matter>_YYYY-MM-DD.csv + a log
+uv run src/payment_history.py --matter-id 123 [--start 2026-09-01] [--end 2026-11-30]
+```
+Or visit `/payment-history`.
+
+---
+
+
 # Staff Unbilled Report
 
 **Modules:** `src/staff_unbilled_monitor.py`, dashboard page at

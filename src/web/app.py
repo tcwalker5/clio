@@ -192,6 +192,7 @@ from web.routes_equalizer import router as equalizer_router  # noqa: E402
 from web.routes_legs import router as legs_router  # noqa: E402
 from web.routes_moore_marsden import router as moore_marsden_router  # noqa: E402
 from web.routes_papercut import router as papercut_router  # noqa: E402
+from web.routes_payment_history import router as payment_history_router  # noqa: E402
 from web.routes_printer import router as printer_router  # noqa: E402
 from web.routes_ringcentral import router as ringcentral_router  # noqa: E402
 from web.routes_soa_now_audit import router as soa_now_audit_router  # noqa: E402
@@ -208,6 +209,7 @@ app.include_router(equalizer_router)
 app.include_router(legs_router)
 app.include_router(moore_marsden_router)
 app.include_router(papercut_router)
+app.include_router(payment_history_router)
 app.include_router(printer_router)
 app.include_router(ringcentral_router)
 app.include_router(soa_now_audit_router)
